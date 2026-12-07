@@ -34,7 +34,12 @@ func (s SuperSSTableReader) Contains(key []byte) (bool, error) {
 func (s SuperSSTableReader) Get(key []byte) ([]byte, error) {
 	// scanning from back to front to get the latest definitive answer
 	for i := len(s.readers) - 1; i >= 0; i-- {
-		res, err := s.readers[i].Get(key)
+		reader := s.readers[i]
+		if !keyMayExistInMetadata(key, reader.MetaData(), s.comparator()) {
+			continue
+		}
+
+		res, err := reader.Get(key)
 		if err != nil {
 			if errors.Is(err, NotFound) {
 				continue
@@ -46,6 +51,24 @@ func (s SuperSSTableReader) Get(key []byte) ([]byte, error) {
 	}
 
 	return nil, NotFound
+}
+
+func (s SuperSSTableReader) comparator() skiplist.Comparator[[]byte] {
+	if s.comp != nil {
+		return s.comp
+	}
+	return skiplist.BytesComparator{}
+}
+
+// keyMayExistInMetadata applies the inclusive min/max key bounds recorded by a table.
+// Tables without complete bounds, such as legacy tables, are always considered candidates.
+func keyMayExistInMetadata(key []byte, metadata *proto.MetaData, comparator skiplist.Comparator[[]byte]) bool {
+	if metadata == nil || len(metadata.MinKey) == 0 || len(metadata.MaxKey) == 0 {
+		return true
+	}
+
+	return comparator.Compare(key, metadata.MinKey) >= 0 &&
+		comparator.Compare(key, metadata.MaxKey) <= 0
 }
 
 func (s SuperSSTableReader) Scan() (SSTableIteratorI, error) {

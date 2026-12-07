@@ -48,16 +48,12 @@ type SSTableReader struct {
 
 func (reader *SSTableReader) Contains(key []byte) (bool, error) {
 	// short-cut for the bloom filter to tell whether it's not in the set (if available)
-	if reader.bloomFilter != nil {
-		fnvHash := fnv.New64()
-		_, err := fnvHash.Write(key)
-		if err != nil {
-			return false, err
-		}
-
-		if !reader.bloomFilter.Contains(fnvHash) {
-			return false, nil
-		}
+	mayContain, err := reader.bloomMayContain(key)
+	if err != nil {
+		return false, err
+	}
+	if !mayContain {
+		return false, nil
 	}
 
 	// go back to the index/disk to see if the key is available
@@ -65,6 +61,14 @@ func (reader *SSTableReader) Contains(key []byte) (bool, error) {
 }
 
 func (reader *SSTableReader) Get(key []byte) ([]byte, error) {
+	mayContain, err := reader.bloomMayContain(key)
+	if err != nil {
+		return nil, err
+	}
+	if !mayContain {
+		return nil, NotFound
+	}
+
 	iVal, err := reader.index.Get(key)
 	if err != nil {
 		if errors.Is(err, skiplist.NotFound) {
@@ -74,6 +78,19 @@ func (reader *SSTableReader) Get(key []byte) ([]byte, error) {
 	}
 
 	return reader.getValueAtOffset(iVal, reader.opts.skipHashCheckOnRead)
+}
+
+func (reader *SSTableReader) bloomMayContain(key []byte) (bool, error) {
+	if reader.bloomFilter == nil {
+		return true, nil
+	}
+
+	fnvHash := fnv.New64()
+	if _, err := fnvHash.Write(key); err != nil {
+		return false, err
+	}
+
+	return reader.bloomFilter.Contains(fnvHash), nil
 }
 
 func (reader *SSTableReader) getValueAtOffset(iVal IndexVal, skipHashCheck bool) (v []byte, err error) {
